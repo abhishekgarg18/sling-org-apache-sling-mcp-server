@@ -18,6 +18,9 @@
  */
 package org.apache.sling.mcp.server.impl;
 
+import javax.servlet.Servlet;
+import javax.servlet.ServletException;
+
 import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -35,13 +38,12 @@ import io.modelcontextprotocol.server.McpStatelessSyncServer;
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.ServerCapabilities;
-import jakarta.servlet.Servlet;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import org.apache.sling.api.SlingJakartaHttpServletRequest;
-import org.apache.sling.api.SlingJakartaHttpServletResponse;
-import org.apache.sling.api.servlets.SlingJakartaAllMethodsServlet;
+import org.apache.felix.http.jakartawrappers.HttpServletRequestWrapper;
+import org.apache.felix.http.jakartawrappers.HttpServletResponseWrapper;
+import org.apache.sling.api.SlingHttpServletRequest;
+import org.apache.sling.api.SlingHttpServletResponse;
+import org.apache.sling.api.resource.ResourceResolver;
+import org.apache.sling.api.servlets.SlingAllMethodsServlet;
 import org.apache.sling.mcp.server.spi.McpServerContribution;
 import org.apache.sling.servlets.annotations.SlingServletPaths;
 import org.jetbrains.annotations.NotNull;
@@ -64,7 +66,7 @@ import static org.osgi.service.component.annotations.ReferencePolicyOption.GREED
 @Component(service = Servlet.class)
 @SlingServletPaths(value = {McpServlet.ENDPOINT})
 @Designate(ocd = McpServlet.Config.class)
-public class McpServlet extends SlingJakartaAllMethodsServlet {
+public class McpServlet extends SlingAllMethodsServlet {
 
     @ObjectClassDefinition(name = "Apache Sling MCP Server Configuration")
     public @interface Config {
@@ -84,6 +86,7 @@ public class McpServlet extends SlingJakartaAllMethodsServlet {
     static final String ENDPOINT = "/bin/mcp";
     private static final long serialVersionUID = 1L;
     private static final MethodHandles.Lookup LOOKUP = MethodHandles.lookup();
+    private static final ThreadLocal<ResourceResolver> CURRENT_RESOLVER = new ThreadLocal<>();
 
     private final Logger logger = LoggerFactory.getLogger(getClass());
     private McpStatelessSyncServer syncServer;
@@ -102,8 +105,8 @@ public class McpServlet extends SlingJakartaAllMethodsServlet {
         transportProvider = HttpServletStatelessServerTransport.builder()
                 .messageEndpoint(ENDPOINT)
                 .jsonMapper(jsonMapper)
-                .contextExtractor(request -> McpTransportContext.create(
-                        Map.of("resourceResolver", ((SlingJakartaHttpServletRequest) request).getResourceResolver())))
+                .contextExtractor(
+                        request -> McpTransportContext.create(Map.of("resourceResolver", CURRENT_RESOLVER.get())))
                 .build();
 
         MethodHandles.Lookup privateLookup =
@@ -113,12 +116,16 @@ public class McpServlet extends SlingJakartaAllMethodsServlet {
                 HttpServletStatelessServerTransport.class,
                 "doGet",
                 java.lang.invoke.MethodType.methodType(
-                        void.class, HttpServletRequest.class, HttpServletResponse.class));
+                        void.class,
+                        jakarta.servlet.http.HttpServletRequest.class,
+                        jakarta.servlet.http.HttpServletResponse.class));
         doPostMethod = privateLookup.findVirtual(
                 HttpServletStatelessServerTransport.class,
                 "doPost",
                 java.lang.invoke.MethodType.methodType(
-                        void.class, HttpServletRequest.class, HttpServletResponse.class));
+                        void.class,
+                        jakarta.servlet.http.HttpServletRequest.class,
+                        jakarta.servlet.http.HttpServletResponse.class));
 
         String serverVersion = config.serverVersion();
         if (serverVersion == null || serverVersion.isEmpty()) {
@@ -144,8 +151,6 @@ public class McpServlet extends SlingJakartaAllMethodsServlet {
                         .build())
                 .build();
 
-        // workaround for https://github.com/modelcontextprotocol/java-sdk/issues/776
-        // cursor tries to register for resource updates even if we don't advertise that capability
         tryRegisterNoopResourcesSubscribeHandler();
 
         contributions.stream()
@@ -205,28 +210,36 @@ public class McpServlet extends SlingJakartaAllMethodsServlet {
     }
 
     @Override
-    protected void doGet(
-            @NotNull SlingJakartaHttpServletRequest request, @NotNull SlingJakartaHttpServletResponse response)
+    protected void doGet(@NotNull SlingHttpServletRequest request, @NotNull SlingHttpServletResponse response)
             throws ServletException, IOException {
+        CURRENT_RESOLVER.set(request.getResourceResolver());
         try {
-            doGetMethod.invoke(transportProvider, request, response);
+            jakarta.servlet.http.HttpServletRequest jakartaReq = new HttpServletRequestWrapper(request);
+            jakarta.servlet.http.HttpServletResponse jakartaRes = new HttpServletResponseWrapper(response);
+            doGetMethod.invoke(transportProvider, jakartaReq, jakartaRes);
         } catch (ServletException | IOException | RuntimeException | Error e) {
             throw e;
         } catch (Throwable t) {
             throw new ServletException(t);
+        } finally {
+            CURRENT_RESOLVER.remove();
         }
     }
 
     @Override
-    protected void doPost(
-            @NotNull SlingJakartaHttpServletRequest request, @NotNull SlingJakartaHttpServletResponse response)
+    protected void doPost(@NotNull SlingHttpServletRequest request, @NotNull SlingHttpServletResponse response)
             throws ServletException, IOException {
+        CURRENT_RESOLVER.set(request.getResourceResolver());
         try {
-            doPostMethod.invoke(transportProvider, request, response);
+            jakarta.servlet.http.HttpServletRequest jakartaReq = new HttpServletRequestWrapper(request);
+            jakarta.servlet.http.HttpServletResponse jakartaRes = new HttpServletResponseWrapper(response);
+            doPostMethod.invoke(transportProvider, jakartaReq, jakartaRes);
         } catch (ServletException | IOException | RuntimeException | Error e) {
             throw e;
         } catch (Throwable t) {
             throw new ServletException(t);
+        } finally {
+            CURRENT_RESOLVER.remove();
         }
     }
 
